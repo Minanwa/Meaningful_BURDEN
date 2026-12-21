@@ -1,64 +1,81 @@
 using System;
 using System.Collections.Generic;
 
+public enum DishKind
+{
+    Plate,
+    GoldenPlate,
+    Fork,
+    Spoon
+}
+
 public sealed class WashRound
 {
     public const double AutoWashSeconds = 0.3;
     public const int BatchSize = 10;
     public const decimal DefaultGoldenMultiplier = 5m;
+    private const double CutleryChance = 0.03;
+    private const decimal CutleryMultiplier = 2.5m;
+    private const decimal PriceVariation = 0.02m;
 
-    private readonly Queue<decimal> batches = new Queue<decimal>();
+    private readonly Queue<(DishKind Kind, decimal Payout, int Restaurant)> dishes = new();
+    private readonly (int Count, decimal Earnings)[] totals = new (int, decimal)[Enum.GetValues(typeof(DishKind)).Length];
+    private readonly Random random = new Random();
     private readonly decimal[] rates;
     private readonly decimal[] batchPrices;
     private readonly decimal goldenMultiplier;
+    private readonly float goldenChance;
     private readonly double duration;
-    private readonly decimal openingBalance;
     private readonly bool autoOrder;
     private readonly bool autoWash;
     private double washStart;
     private int washedSinceStart;
     private double? deadline;
-    private bool awaitingPlate;
+    private bool awaitingDish;
 
     public bool Started => deadline.HasValue;
-    public int RemainingPlates { get; private set; }
-    public int RegularPlates { get; private set; }
-    public int GoldenPlates { get; private set; }
-    public int Plates => RegularPlates + GoldenPlates;
-    public decimal RegularEarnings { get; private set; }
-    public decimal GoldenEarnings { get; private set; }
-    public decimal EarningsInDollars => RegularEarnings + GoldenEarnings;
+    public int RemainingItems => dishes.Count;
+    public DishKind CurrentDish => dishes.Peek().Kind;
+    public int CurrentRestaurant => dishes.Peek().Restaurant;
+    public int Washed { get; private set; }
+    public int Count(DishKind kind) => totals[(int)kind].Count;
+    public decimal Earnings(DishKind kind) => totals[(int)kind].Earnings;
     public decimal OrderCosts { get; private set; }
-    public int BatchesOrdered => (RemainingPlates + Plates) / BatchSize;
-    public decimal NetEarnings => EarningsInDollars - OrderCosts;
-    public decimal Balance => openingBalance + NetEarnings;
+    public int BatchesOrdered { get; private set; }
+    public event Action BatchOrdered;
+    public decimal NetEarnings { get; private set; }
+    public decimal Balance { get; private set; }
     public decimal LastPayment { get; private set; }
-    public decimal CurrentRate => batches.Count == 0 ? 0m : batches.Peek();
-    public decimal GoldenRate => CurrentRate * goldenMultiplier;
+
+    internal void CreditBalance(decimal amount) => Balance += amount;
 
     public WashRound(WashUpgrades upgrades, decimal goldenMultiplier, decimal openingBalance)
     {
-        this.openingBalance = openingBalance;
+        Balance = openingBalance;
         autoOrder = upgrades.AutoOrder;
         autoWash = upgrades.AutoWash;
         duration = upgrades.ShiftDuration;
         this.goldenMultiplier = Math.Max(1m, goldenMultiplier);
+        goldenChance = upgrades.GoldenChance;
         rates = new decimal[upgrades.GetLevel(UpgradeType.Restaurant)];
-        batchPrices = new decimal[rates.Length];
         for (int i = 0; i < rates.Length; i++)
-        {
             rates[i] = upgrades.RestaurantRate(i + 1);
+
+        // Locked restaurants still display the price of the next batch.
+        batchPrices = new decimal[upgrades.GetMaxLevel(UpgradeType.Restaurant)];
+        for (int i = 0; i < batchPrices.Length; i++)
             batchPrices[i] = upgrades.BatchPrice(i + 1);
-        }
     }
 
     public double Remaining(double now) => deadline.HasValue ? Math.Max(0, deadline.Value - now) : duration;
 
     public decimal OrderCost(int restaurant) =>
-        Started ? batchPrices[restaurant - 1] : 0m;
+        BatchesOrdered == 0 ? 0m : batchPrices[restaurant - 1];
+
+    public bool IsUnlocked(int restaurant) => restaurant >= 1 && restaurant <= rates.Length;
 
     public bool CanAfford(int restaurant) =>
-        restaurant >= 1 && restaurant <= rates.Length && Balance >= OrderCost(restaurant);
+        IsUnlocked(restaurant) && Balance >= OrderCost(restaurant);
 
     public bool TryOrder(int restaurant, double now)
     {
@@ -66,21 +83,46 @@ public sealed class WashRound
             return false;
 
         // Automatic refills continue the same clock across batch boundaries.
-        if (RemainingPlates == 0 && (!Started || !autoOrder))
+        if (RemainingItems == 0 && (!Started || !autoOrder))
         {
             washStart = now;
             washedSinceStart = 0;
         }
-        OrderCosts += OrderCost(restaurant);
+        decimal cost = OrderCost(restaurant);
+        OrderCosts += cost;
+        NetEarnings -= cost;
+        Balance -= cost;
         deadline ??= now + duration;
-        batches.Enqueue(rates[restaurant - 1]);
-        RemainingPlates += BatchSize;
+        AddBatch(restaurant);
+        BatchesOrdered++;
+        BatchOrdered?.Invoke();
         return true;
+    }
+
+    private void AddBatch(int restaurant)
+    {
+        decimal rate = rates[restaurant - 1];
+        decimal cutleryPrice = Math.Round(rate * CutleryMultiplier, 2, MidpointRounding.AwayFromZero);
+        for (int i = 0; i < BatchSize; i++)
+        {
+            if (random.NextDouble() < CutleryChance)
+            {
+                dishes.Enqueue((random.Next(2) == 0 ? DishKind.Fork : DishKind.Spoon, cutleryPrice, restaurant));
+                continue;
+            }
+
+            bool golden = random.NextDouble() < goldenChance;
+            decimal price = golden ? rate * goldenMultiplier : rate;
+            int spreadCents = (int)(price * PriceVariation * 100m);
+            decimal payout = price + random.Next(-spreadCents, spreadCents + 1) / 100m;
+            DishKind kind = golden ? DishKind.GoldenPlate : DishKind.Plate;
+            dishes.Enqueue((kind, Math.Round(payout, 2, MidpointRounding.AwayFromZero), restaurant));
+        }
     }
 
     public bool TryAutoOrder(double now)
     {
-        if (!autoOrder || RemainingPlates != 0 || (autoWash && Remaining(now) < AutoWashSeconds))
+        if (!autoOrder || RemainingItems != 0 || (autoWash && Remaining(now) < AutoWashSeconds))
             return false;
 
         for (int level = rates.Length; level > 0; level--)
@@ -92,48 +134,39 @@ public sealed class WashRound
     public float WashProgress(double now) =>
         (float)((now - washStart) / AutoWashSeconds - washedSinceStart);
 
-    public bool TryAutoWash(double now, bool golden)
+    public bool TryAutoWash(double now)
     {
         // Use scheduled completion times so slower frames don't reduce throughput.
         double due = washStart + (washedSinceStart + 1) * AutoWashSeconds;
-        if (!autoWash || !Started || due > now || due > deadline.Value || RemainingPlates == 0)
+        if (!autoWash || !Started || due > now || due > deadline.Value || RemainingItems == 0)
             return false;
 
         washedSinceStart++;
-        CreditPlate(golden);
-        TryAutoOrder(due);
+        CreditDish(due);
         return true;
     }
 
-    public bool TryCompletePlate(double now, bool golden)
+    public bool TryCompleteDish(double now)
     {
-        if (autoWash || awaitingPlate || RemainingPlates == 0 || Remaining(now) <= 0)
+        if (autoWash || awaitingDish || RemainingItems == 0 || Remaining(now) <= 0)
             return false;
 
-        CreditPlate(golden);
-        TryAutoOrder(now);
-        awaitingPlate = true;
+        CreditDish(now);
+        awaitingDish = true;
         return true;
     }
 
-    private void CreditPlate(bool golden)
+    private void CreditDish(double now)
     {
-        LastPayment = golden ? GoldenRate : CurrentRate;
-        if (golden)
-        {
-            GoldenPlates++;
-            GoldenEarnings += LastPayment;
-        }
-        else
-        {
-            RegularPlates++;
-            RegularEarnings += LastPayment;
-        }
-
-        RemainingPlates--;
-        if (RemainingPlates % BatchSize == 0)
-            batches.Dequeue();
+        var dish = dishes.Dequeue();
+        LastPayment = dish.Payout;
+        totals[(int)dish.Kind].Count++;
+        totals[(int)dish.Kind].Earnings += dish.Payout;
+        Washed++;
+        NetEarnings += dish.Payout;
+        Balance += dish.Payout;
+        TryAutoOrder(now);
     }
 
-    public void BeginNextPlate() => awaitingPlate = false;
+    public void BeginNextDish() => awaitingDish = false;
 }

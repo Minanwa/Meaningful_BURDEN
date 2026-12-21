@@ -1,283 +1,332 @@
+using System.Collections.Generic;
+using TMPro;
 using System;
 using System.Globalization;
 using UnityEngine;
 using UnityEngine.UI;
 
-public sealed class WashHud : IDisposable
+public sealed class WashHud : MonoBehaviour
 {
-    private readonly Text reward;
-    private readonly RawImage glow;
-    private readonly RectTransform screen;
-    private readonly Text count;
-    private readonly Text clock;
-    private readonly Text deadline;
-    private readonly Text pay;
-    private readonly Text liveStats;
-    private readonly Text orderPrompt;
-    private readonly RectTransform orderPanel;
-    private readonly Image[] orderRows;
-    private readonly Text[] orderLabels;
-    private WashUpgrades upgrades;
-    private readonly ShiftMenu menu;
-    private int lastSeconds = -1;
-    private int lastPlates = -1;
-    private int lastRemaining = -1;
-
-    public event Action<UpgradeType> OnUpgradeClicked;
-
-    public WashHud(Transform parent, int restaurantCount)
+    [Serializable]
+    public sealed class Readout
     {
-        var canvas = new GameObject("Wash HUD", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
-        canvas.transform.SetParent(parent, false);
-        canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
-        var scaler = canvas.GetComponent<CanvasScaler>();
-        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        scaler.referenceResolution = new Vector2(900, 720);
-        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
+        public TMP_Text label;
+        [Tooltip("Default format. A template with {0} in the TMP Text Input takes priority.")]
+        [TextArea] public string format;
+        private string template;
 
-        screen = (RectTransform)canvas.transform;
-        glow = new GameObject("Plate glow", typeof(RawImage)).GetComponent<RawImage>();
-        glow.rectTransform.SetParent(screen, false);
-        glow.texture = CreateGlow();
-        glow.enabled = false;
-
-        reward = Label(screen, "Payment", 0, 1, 52);
-        reward.fontStyle = FontStyle.Bold;
-        var shadow = reward.gameObject.AddComponent<Outline>();
-        shadow.effectColor = new Color32(6, 67, 42, 230);
-        shadow.effectDistance = new Vector2(2, -2);
-        HideReward();
-
-        var bar = Panel(canvas.transform, "Scoreboard", 86);
-        count = Label(bar, "Plates", 0, 0.33f, 22);
-        clock = Label(bar, "Timer", 0.33f, 0.67f, 40);
-        clock.rectTransform.anchoredPosition = Vector2.up * 12;
-        deadline = Label(bar, "Payment deadline", 0.33f, 0.67f, 17);
-        deadline.rectTransform.sizeDelta = new Vector2(0, -60);
-        deadline.rectTransform.anchoredPosition = Vector2.down * 24;
-        deadline.color = new Color32(107, 235, 193, 255);
-        pay = Label(bar, "Earnings", 0.67f, 1, 21);
-
-        var statsBar = (RectTransform)Panel(canvas.transform, "Stats bar", 34);
-        statsBar.anchoredPosition = new Vector2(0, -86);
-        statsBar.GetComponent<Image>().color = new Color32(16, 35, 59, 210);
-        liveStats = Label(statsBar, "Stats", 0, 1, 17);
-        liveStats.color = Color.white;
-        liveStats.fontStyle = FontStyle.Bold;
-        liveStats.raycastTarget = false;
-        liveStats.text = "Plate: -";
-
-        orderPrompt = Label(screen, "Order prompt", 0.04f, 0.74f, 26);
-        orderPrompt.rectTransform.anchoredPosition = Vector2.down * 35;
-        orderPrompt.fontStyle = FontStyle.Bold;
-
-        orderPanel = (RectTransform)Panel(screen, "Restaurants", 568);
-        orderPanel.anchorMin = orderPanel.anchorMax = new Vector2(1, 0.5f);
-        orderPanel.pivot = new Vector2(1, 0.5f);
-        orderPanel.sizeDelta = new Vector2(220, 568);
-        orderPanel.anchoredPosition = new Vector2(-12, -60);
-        var title = Label(orderPanel, "Order size", 0, 1, 18);
-        title.text = $"RESTAURANTS  /  +{WashRound.BatchSize}";
-        title.fontStyle = FontStyle.Bold;
-        title.rectTransform.anchorMin = Vector2.up;
-        title.rectTransform.sizeDelta = new Vector2(0, 40);
-        title.rectTransform.anchoredPosition = Vector2.down * 20;
-        orderRows = new Image[restaurantCount];
-        orderLabels = new Text[restaurantCount];
-        float step = 520f / restaurantCount;
-        for (int i = 0; i < restaurantCount; i++)
+        public void CaptureTemplate()
         {
-            var row = (RectTransform)Panel(orderPanel, $"Restaurant {i + 1}", step - 5);
-            row.sizeDelta = new Vector2(-16, step - 5);
-            row.anchoredPosition = new Vector2(8, -40 - step * i);
-            orderRows[i] = row.GetComponent<Image>();
-            orderLabels[i] = Label(row, "Rate and cost", 0, 1, 16);
-            orderLabels[i].fontStyle = FontStyle.Bold;
+            template = label.text?.Contains("{0") == true ? label.text : format;
         }
 
-        menu = new ShiftMenu(screen);
-        menu.OnUpgradeClicked += HandleUpgradeClicked;
+        public void Set(params object[] values)
+        {
+            if (template == null)
+                CaptureTemplate();
+            try
+            {
+                label.text = string.Format(CultureInfo.InvariantCulture, template, values);
+            }
+            catch (FormatException)
+            {
+                Debug.LogWarning($"Invalid text format on {label.name}: {template}", label);
+                template = "{0}";
+                label.text = values[0].ToString();
+            }
+        }
     }
 
-    public void Show(WashRound round, int seconds)
+    [Serializable]
+    public sealed class DebtButton
     {
+        public Button button;
+        public Readout amount;
+        public TMP_Text caption;
+        public TMP_Text empty;
+
+        public void Show(decimal payment, string displayAmount)
+        {
+            button.interactable = payment > 0m;
+            amount.label.enabled = button.interactable;
+            caption.enabled = button.interactable;
+            empty.enabled = !button.interactable;
+            if (button.interactable)
+                amount.Set(displayAmount);
+        }
+    }
+
+    [Serializable]
+    public sealed class RestaurantRow
+    {
+        public int level;
+        public Button button;
+        public Image icon;
+        public TMP_Text caption;
+        public TMP_Text lockedLabel;
+        public Readout price;
+
+        private ColorBlock originalColors;
+
+        public void Initialize()
+        {
+            originalColors = button.colors;
+            price.CaptureTemplate();
+        }
+
+        public void Show(WashRound round)
+        {
+            bool unlocked = round.IsUnlocked(level);
+            bool affordable = round.CanAfford(level);
+            ColorBlock colors = originalColors;
+            if (unlocked)
+                colors.disabledColor = Color.Lerp(colors.normalColor, Color.black, 0.4f);
+            button.colors = colors;
+            button.interactable = affordable;
+            lockedLabel.enabled = !unlocked;
+            icon.enabled = caption.enabled = price.label.enabled = unlocked;
+            if (!unlocked)
+                return;
+
+            decimal cost = round.OrderCost(level);
+            price.Set(cost == 0m ? "Free" : Dollars(cost), level);
+            Color tint = unlocked && !affordable ? new Color(0.6f, 0.6f, 0.6f, 1f) : Color.white;
+            icon.canvasRenderer.SetColor(tint);
+            caption.canvasRenderer.SetColor(tint);
+            price.label.canvasRenderer.SetColor(tint);
+        }
+    }
+
+    [Header("Shift")]
+    [SerializeField] private GameObject gameplay;
+    [SerializeField] private Readout count;
+    [SerializeField] private Readout clock;
+    [SerializeField] private Readout deadline;
+    [SerializeField] private string day;
+    [SerializeField] private string days;
+    [SerializeField] private Readout pay;
+
+    [Header("Restaurants")]
+    [SerializeField] private RectTransform orderPanel;
+    [SerializeField] private RestaurantRow[] restaurants;
+
+    [Header("Dish feedback")]
+    [SerializeField] private Readout reward;
+    [SerializeField] private RawImage glow;
+    [SerializeField] private float glowScale;
+
+    [Header("Cursor")]
+    [SerializeField] private Image cursor;
+    [SerializeField] private Sprite greenSponge;
+    [SerializeField] private Sprite scrubDaddy;
+    [SerializeField] private Sprite bioBrush;
+    [SerializeField] private Sprite goldenLoofah;
+    [SerializeField] private Vector2 washingSize;
+
+    private RectTransform ScreenRect => (RectTransform)transform;
+    private Vector2 cursorSize;
+    private bool cursorWasVisible;
+    private Vector2 rewardOffset;
+    private Vector3 rewardScale;
+    private readonly Dictionary<Sprite, Texture2D> outlines = new Dictionary<Sprite, Texture2D>();
+    private Vector2 glowOffset;
+    private int lastSeconds = -1;
+    private int lastWashed = -1;
+    private decimal lastBalance;
+    private int lastRemaining;
+    private int lastBatches;
+
+    private void Awake()
+    {
+        foreach (var row in restaurants)
+            row.Initialize();
+
+        rewardOffset = reward.label.rectTransform.anchoredPosition;
+        rewardScale = reward.label.rectTransform.localScale;
+        glowOffset = glow.rectTransform.anchoredPosition;
+        cursorSize = cursor.rectTransform.sizeDelta;
+        cursor.enabled = false;
+        glow.enabled = false;
+        HideReward();
+    }
+
+    public void BeginShift()
+    {
+        lastWashed = -1;
+        gameplay.SetActive(true);
+    }
+
+    public void EndShift() => gameplay.SetActive(false);
+
+    public void Show(WashRun run, int seconds)
+    {
+        WashRound round = run.ActiveRound;
         if (lastSeconds != seconds)
         {
             lastSeconds = seconds;
-            clock.text = $"{seconds / 60:00}:{seconds % 60:00}";
-            clock.color = seconds <= 10 ? new Color32(255, 140, 108, 255) : Color.white;
+            clock.Set(seconds / 60, seconds % 60);
         }
-        if (lastPlates == round.Plates && lastRemaining == round.RemainingPlates)
+        if (lastBatches == round.BatchesOrdered && lastWashed == round.Washed &&
+            lastRemaining == round.RemainingItems && lastBalance == round.Balance)
             return;
 
-        lastPlates = round.Plates;
-        lastRemaining = round.RemainingPlates;
-        count.text = $"Plates left: {lastRemaining}\nWashed: {lastPlates}";
-        pay.text = $"Balance: {Dollars(round.Balance)}\nShift: {Dollars(round.NetEarnings)}";
-        SetStats(round);
-        RefreshOrders(round);
+        lastBatches = round.BatchesOrdered;
+        lastWashed = round.Washed;
+        lastRemaining = round.RemainingItems;
+        lastBalance = round.Balance;
+        count.Set(Compact(lastRemaining), Compact(lastWashed));
+        pay.Set(Compact(round.Balance));
+        deadline.Set(run.CompletedShifts + 1, run.DaysLeft, run.DaysLeft == 1 ? day : days);
+
+        foreach (var row in restaurants)
+            row.Show(round);
     }
 
-    public void BeginOrders(WashUpgrades current)
-    {
-        upgrades = current;
-        lastPlates = -1;
-        orderPanel.gameObject.SetActive(true);
-    }
+    public void SetSponge(int level) =>
+        cursor.sprite = level <= 3 ? greenSponge : level <= 6 ? scrubDaddy : level <= 8 ? bioBrush : goldenLoofah;
 
-    public void ShowOrderPrompt(bool started)
+    public void MoveCursor(Vector2 position, bool washing)
     {
-        orderPrompt.enabled = true;
-        orderPrompt.text = started ? "Order more plates to keep washing"
-            : "Choose a restaurant to start the shift\nYour first order is free";
-    }
-
-    public void HideOrderPrompt() => orderPrompt.enabled = false;
-
-    private void RefreshOrders(WashRound round)
-    {
-        for (int i = 0; i < orderRows.Length; i++)
+        if (cursor.sprite == null || !RectTransformUtility.RectangleContainsScreenPoint(ScreenRect, position))
         {
-            int level = i + 1;
-            bool unlocked = level <= upgrades.GetLevel(UpgradeType.Restaurant);
-            bool available = round.CanAfford(level);
-            var label = orderLabels[i];
-            orderRows[i].color = available ? new Color32(107, 235, 193, 255)
-                : unlocked ? new Color32(108, 65, 55, 255) : new Color32(34, 60, 87, 255);
-            label.color = available ? new Color32(15, 32, 53, 255)
-                : unlocked ? new Color32(255, 205, 175, 255) : new Color32(171, 193, 213, 255);
-            string price = !unlocked ? $"Restaurant Lv. {level} required" :
-                !round.Started ? $"Order {WashRound.BatchSize} free" : $"Order {WashRound.BatchSize} for {Dollars(round.OrderCost(level))}";
-            label.text = $"#{level}   {Dollars(upgrades.RestaurantRate(level))} / plate\n{price}";
+            HideCursor();
+            return;
+        }
+        if (!cursor.enabled)
+        {
+            cursorWasVisible = Cursor.visible;
+            Cursor.visible = false;
+            cursor.enabled = true;
+        }
+        RectTransformUtility.ScreenPointToLocalPointInRectangle(ScreenRect, position, null, out Vector2 local);
+        cursor.rectTransform.anchoredPosition = local;
+        bool overDishArea = washing && !RectTransformUtility.RectangleContainsScreenPoint(orderPanel, position);
+        cursor.rectTransform.sizeDelta = overDishArea ? washingSize : cursorSize;
+    }
+
+    private void OnDisable() => HideCursor();
+
+    public void HideCursor()
+    {
+        if (cursor != null && cursor.enabled)
+        {
+            cursor.enabled = false;
+            Cursor.visible = cursorWasVisible;
         }
     }
 
-    public bool TryGetRestaurantAt(Vector2 point, out int restaurant)
+    internal static string Compact(decimal value, string smallFormat = "0.##")
     {
-        for (int i = 0; i < orderRows.Length; i++)
+        if (Math.Abs(value) < 1000m)
+            return value.ToString(smallFormat, CultureInfo.InvariantCulture);
+
+        const string suffixes = "KMB";
+        int unit = 0;
+        value /= 1000m;
+        while (unit < suffixes.Length - 1 && Math.Abs(Math.Round(value, 2)) >= 1000m)
         {
-            if (RectTransformUtility.RectangleContainsScreenPoint(orderRows[i].rectTransform, point))
-            {
-                restaurant = i + 1;
-                return true;
-            }
+            value /= 1000m;
+            unit++;
         }
-        restaurant = 0;
-        return false;
+        return Math.Round(value, 2).ToString("0.##", CultureInfo.InvariantCulture) + suffixes[unit];
     }
-
-    private void SetStats(WashRound round)
-    {
-        string rate = round.RemainingPlates > 0
-            ? $"Plate: {Dollars(round.CurrentRate)}   |   Gold: {Dollars(round.GoldenRate)} ({upgrades.GoldenChance * 100f:0.#}%)"
-            : $"Restaurant level: {upgrades.GetLevel(UpgradeType.Restaurant)}";
-        liveStats.text = rate + "   |   " +
-            $"Soap: {upgrades.EraseStrength:0.##}   |   Sponge: {upgrades.BrushRadius:0.##}   |   Time: {upgrades.ShiftDuration:0.#}s";
-    }
-
-    public void ShowDeadline(WashRun run)
-    {
-        deadline.text = $"Day {run.CompletedShifts + 1}   |   Debt {Dollars(run.Outstanding)}   |   Due day {run.DueDay}";
-    }
-
-    public void ShowSummary(WashRun run, WashRound round)
-    {
-        HideOrderPrompt();
-        orderPanel.gameObject.SetActive(false);
-        menu.ShowSummary(run, round);
-    }
-
-    public void ShowPayment(WashRun run, WashUpgrades upgrades, decimal goldenPrice) =>
-        menu.ShowPayment(run, upgrades, goldenPrice);
-    public bool PaymentContains(Vector2 position) => menu.PaymentContains(position);
-    public bool ActionContains(Vector2 position) => menu.ActionContains(position);
-    public bool TryGetUpgradeAt(Vector2 position, out UpgradeType upgrade) => menu.TryGetUpgradeAt(position, out upgrade);
-    public void HideMenu() => menu.Hide();
-    public void SetReward(decimal amount) => reward.text = "+" + Dollars(amount);
 
     internal static string Dollars(decimal amount) =>
-        (amount < 0 ? "-$" : "$") + Math.Abs(amount).ToString("#,##0.00#", CultureInfo.InvariantCulture);
+        (amount < 0 ? "-$" : "$") + Compact(Math.Abs(amount), "0.00");
 
     private Vector2 CanvasOffset(Vector2 viewportPoint) =>
-        Vector2.Scale(viewportPoint - Vector2.one * 0.5f, screen.rect.size);
+        Vector2.Scale(viewportPoint - Vector2.one * 0.5f, ScreenRect.rect.size);
+
+    public void SetReward(decimal amount) => reward.Set(Dollars(amount));
 
     public void AnimateReward(float progress, Vector2 plateCenter)
     {
         float t = Mathf.Clamp01(progress);
-        reward.enabled = true;
-        reward.rectTransform.anchoredPosition = CanvasOffset(plateCenter)
-            + Vector2.up * (screen.rect.height * t * (0.68f - 0.93f * t));
-        reward.rectTransform.localScale = Vector3.one * (1f + 0.22f * Mathf.Sin(Mathf.PI * Mathf.Min(1f, t * 3f)));
-        reward.color = new Color(0.23f, 1f, 0.44f, 1f - Mathf.SmoothStep(0, 1, (t - 0.55f) / 0.45f));
+        TMP_Text label = reward.label;
+        label.enabled = true;
+        label.rectTransform.anchoredPosition = rewardOffset + CanvasOffset(plateCenter)
+            + Vector2.up * (ScreenRect.rect.height * t * (0.68f - 0.93f * t));
+        label.rectTransform.localScale = rewardScale * (1f + 0.22f * Mathf.Sin(Mathf.PI * Mathf.Min(1f, t * 3f)));
+        label.canvasRenderer.SetAlpha(1f - Mathf.SmoothStep(0, 1, (t - 0.55f) / 0.45f));
     }
 
-    public void HideReward() => reward.enabled = false;
+    public void HideReward() => reward.label.enabled = false;
 
-    public void SetGlow(float intensity, float plateHeightFraction, Vector2 plateCenter)
+    public void SetGlow(SpriteRenderer dish, float intensity, float cameraSize, Vector2 center)
     {
-        glow.enabled = intensity > 0;
-        glow.rectTransform.anchoredPosition = CanvasOffset(plateCenter);
-        glow.rectTransform.sizeDelta = Vector2.one * (screen.rect.height * plateHeightFraction * 1.5f);
-        glow.color = new Color(1, 1, 1, intensity);
-    }
+        Sprite sprite = dish.sprite;
+        glow.enabled = intensity > 0 && sprite != null && sprite.texture.isReadable;
+        if (!glow.enabled)
+            return;
 
-    private void HandleUpgradeClicked(UpgradeType type) => OnUpgradeClicked?.Invoke(type);
-
-    // Bake a soft white rim once and reuse it for every arrival.
-    private static Texture2D CreateGlow()
-    {
-        const int size = 192;
-        var texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        var pixels = new Color32[size * size];
-        for (int i = 0; i < pixels.Length; i++)
+        float padding = Mathf.Max(1.25f, glowScale);
+        if (!outlines.TryGetValue(sprite, out Texture2D outline))
         {
-            float x = (i % size + 0.5f) / size - 0.5f;
-            float y = (i / size + 0.5f) / size - 0.5f;
-            float distance = (Mathf.Sqrt(x * x + y * y) - 0.33f) / 0.075f;
-            float alpha = 0.85f * Mathf.Exp(-distance * distance);
-            pixels[i] = new Color(1, 1, 1, alpha);
+            outline = CreateOutline(sprite, padding);
+            outlines.Add(sprite, outline);
         }
+        glow.texture = outline;
+        glow.rectTransform.anchoredPosition = glowOffset + CanvasOffset(center);
+        float side = Mathf.Max(sprite.rect.width, sprite.rect.height) / sprite.pixelsPerUnit;
+        Vector2 scale = dish.transform.lossyScale;
+        glow.rectTransform.sizeDelta = scale * (ScreenRect.rect.height * side * padding / (2f * cameraSize));
+        glow.rectTransform.localRotation = dish.transform.rotation;
+        glow.canvasRenderer.SetAlpha(intensity);
+    }
+
+    private static Texture2D CreateOutline(Sprite sprite, float padding)
+    {
+        const int size = 256;
+        Rect rect = sprite.rect;
+        Texture2D source = sprite.texture;
+        float step = Mathf.Max(rect.width, rect.height) * padding / size;
+        var mask = new float[size * size];
+        for (int i = 0; i < mask.Length; i++)
+        {
+            Vector2 point = rect.center + new Vector2(i % size + 0.5f - size / 2, i / size + 0.5f - size / 2) * step;
+            if (rect.Contains(point))
+                mask[i] = source.GetPixelBilinear(point.x / source.width, point.y / source.height).a;
+        }
+
+        // Blur in two passes, then remove the interior so the dish stays visible.
+        var horizontal = new float[mask.Length];
+        var pixels = new Color32[mask.Length];
+        const int radius = 12;
+        var weights = new float[radius + 1];
+        float total = 0;
+        for (int k = 0; k <= radius; k++)
+        {
+            weights[k] = Mathf.Exp(-k * k / 72f);
+            total += weights[k] * (k == 0 ? 1 : 2);
+        }
+
+        float Blur(float[] values, int index, int stride)
+        {
+            float sum = values[index];
+            for (int k = 1; k <= radius; k++)
+                sum += weights[k] * (values[index - k * stride] + values[index + k * stride]);
+            return sum / total;
+        }
+
+        for (int y = 0; y < size; y++)
+            for (int x = radius; x < size - radius; x++)
+                horizontal[y * size + x] = Blur(mask, y * size + x, 1);
+
+        for (int i = radius * size; i < mask.Length - radius * size; i++)
+        {
+            float alpha = Mathf.Clamp01(Blur(horizontal, i, size) * 3f) * (1f - mask[i]);
+            pixels[i] = new Color32(255, 255, 255, (byte)(alpha * 255));
+        }
+
+        var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
         texture.SetPixels32(pixels);
         texture.Apply(false, true);
         return texture;
     }
 
-    public void Dispose()
+    private void OnDestroy()
     {
-        if (menu != null)
-            menu.OnUpgradeClicked -= HandleUpgradeClicked;
-        if (glow != null)
-            UnityEngine.Object.Destroy(glow.texture);
-    }
-
-    private static Transform Panel(Transform parent, string name, float height)
-    {
-        var image = new GameObject(name, typeof(Image)).GetComponent<Image>();
-        image.color = new Color32(16, 35, 59, 235);
-        var rect = image.rectTransform;
-        rect.SetParent(parent, false);
-        rect.anchorMin = height > 0 ? Vector2.up : Vector2.zero;
-        rect.anchorMax = Vector2.one;
-        rect.pivot = Vector2.up;
-        rect.sizeDelta = new Vector2(0, height);
-        return rect;
-    }
-
-    private static Text Label(Transform parent, string name, float left, float right, int size)
-    {
-        var text = new GameObject(name, typeof(Text)).GetComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        text.fontSize = size;
-        text.resizeTextForBestFit = true;
-        text.resizeTextMinSize = 12;
-        text.resizeTextMaxSize = size;
-        text.alignment = TextAnchor.MiddleCenter;
-        text.color = Color.white;
-        var rect = text.rectTransform;
-        rect.SetParent(parent, false);
-        rect.anchorMin = new Vector2(left, 0);
-        rect.anchorMax = new Vector2(right, 1);
-        rect.sizeDelta = Vector2.zero;
-        return text;
+        foreach (Texture2D texture in outlines.Values)
+            Destroy(texture);
     }
 }

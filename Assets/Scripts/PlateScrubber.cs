@@ -6,7 +6,7 @@ public class PlateScrubber : MonoBehaviour
 {
     [Header("Layer Settings")]
     [SerializeField] private int textureResolution = 256;
-    [SerializeField] private Sprite[] bubbleSprites;
+    [SerializeField] private SpriteRenderer[] bubbleViews;
     [SerializeField] private Color dirtColor = new Color(0.92f, 0.96f, 1f, 0.95f);
     [SerializeField, Range(0.1f, 0.5f)] private float plateRadiusUV = 0.48f;
 
@@ -30,7 +30,6 @@ public class PlateScrubber : MonoBehaviour
     private Color32[] _pixels;
     private float[] _alpha;
     private Color32[][] _bubbleLayers;
-    private int _nextLayer;
     private float _initialAlphaSum;
     private float _currentAlphaSum;
 
@@ -52,11 +51,13 @@ public class PlateScrubber : MonoBehaviour
 
         CreateRuntimeMaterial();
         CreateDirtTexture();
-        _bubbleLayers = new Color32[bubbleSprites?.Length ?? 0][];
-        for (int i = 0; i < _bubbleLayers.Length; i++)
-            _bubbleLayers[i] = CreateLayer(bubbleSprites[i]);
+        _bubbleLayers = new Color32[bubbleViews.Length][];
+        for (int i = 0; i < bubbleViews.Length; i++)
+        {
+            bubbleViews[i].enabled = false;
+            _bubbleLayers[i] = CreateLayer(bubbleViews[i].sprite);
+        }
         ResetPlate();
-        _nextLayer = 0; // WashGame prepares the first playable plate in Start.
     }
 
     private void OnDestroy()
@@ -176,10 +177,15 @@ public class PlateScrubber : MonoBehaviour
         _currentAlphaSum = 0f;
         _initialAlphaSum = 0f;
 
-        if (_bubbleLayers.Length == 0)
-            _bubbleLayers = new[] { CreateLayer(null) };
-        Array.Copy(_bubbleLayers[_nextLayer], _pixels, _pixels.Length);
-        _nextLayer = (_nextLayer + 1) % _bubbleLayers.Length;
+        int index = UnityEngine.Random.Range(0, _bubbleLayers.Length);
+        SpriteRenderer view = bubbleViews[index];
+        // The square washing mesh includes the transparent margin around the sprite.
+        Vector3 size = view.sprite.bounds.size;
+        float side = Mathf.Max(size.x, size.y) / (2f * plateRadiusUV);
+        transform.SetPositionAndRotation(view.transform.TransformPoint(view.sprite.bounds.center), view.transform.rotation);
+        transform.localScale = Vector3.Scale(view.transform.lossyScale, new Vector3(side, side, 1f));
+        Color32[] layer = _bubbleLayers[index];
+        Array.Copy(layer, _pixels, _pixels.Length);
         for (int i = 0; i < _pixels.Length; i++)
         {
             _alpha[i] = _pixels[i].a / 255f;

@@ -80,6 +80,8 @@ public sealed class WashUpgrades
 
     public int GetLevel(UpgradeType type) => _levels[(int)type];
 
+    public float GetIncrement(UpgradeType type) => _configs[(int)type].valuePerLevel;
+
     public int GetMaxLevel(UpgradeType type) => Costs(type).Length + 1;
 
     public bool IsMaxed(UpgradeType type) => GetLevel(type) >= GetMaxLevel(type);
